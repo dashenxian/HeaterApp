@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             x:Class="HeaterApp.MainPage"
+             Title="智能语音取暖器">
+
+    <ScrollView>
+        <VerticalStackLayout Padding="16,12" Spacing="12">
+
+            <Label Text="智能语音取暖器" FontSize="22" FontAttributes="Bold" HorizontalOptions="Center" />
+
+            <!-- 连接 -->
+            <Label Text="连接" FontSize="16" FontAttributes="Bold" />
+            <Label x:Name="StatusLabel" Text="未连接" FontSize="15" />
+            <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                <Label Text="自动连接" VerticalOptions="Center" />
+                <Switch x:Name="AutoConnectSwitch" Toggled="OnAutoConnectToggled" />
+                <Label x:Name="AutoConnectHintLabel" Text="开：扫到 UAF028 自动连" VerticalOptions="Center" FontSize="12" TextColor="Gray" />
+            </HorizontalStackLayout>
+            <HorizontalStackLayout Spacing="8">
+                <Button x:Name="ScanButton" Text="扫描" Clicked="OnScanClicked" />
+                <Button x:Name="ConnectButton" Text="连接 UAF028" Clicked="OnConnectClicked" />
+                <Button x:Name="DisconnectButton" Text="断开" Clicked="OnDisconnectClicked" />
+            </HorizontalStackLayout>
+            <Label Text="附近设备（点一下手动连接；★ 为目标设备）" FontSize="12" TextColor="Gray" />
+            <CollectionView x:Name="DevicesView" HeightRequest="120" SelectionMode="Single" SelectionChanged="OnDeviceSelected">
+                <CollectionView.ItemTemplate>
+                    <DataTemplate>
+                        <Label Text="{Binding Display}" Padding="4,6" FontSize="13" />
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+            </CollectionView>
+
+            <!-- 电源 -->
+            <Button x:Name="PowerButton" Text="电源：关" FontSize="20" HeightRequest="64" Clicked="OnPowerClicked" />
+
+            <!-- 目标温度 -->
+            <Label Text="目标温度" FontSize="16" FontAttributes="Bold" />
+            <Label x:Name="TempLabel" Text="18°C" FontSize="18" HorizontalOptions="Center" />
+            <Slider x:Name="TempSlider" Minimum="18" Maximum="35" Value="18"
+                    ValueChanged="OnTempSliderValueChanged" DragCompleted="OnTempSliderDragCompleted" />
+            <HorizontalStackLayout Spacing="12" HorizontalOptions="Center">
+                <Label Text="18" TextColor="Gray" />
+                <Label Text="35" TextColor="Gray" />
+            </HorizontalStackLayout>
+            <Button x:Name="TempSetButton" Text="设置温度" Clicked="OnTempSetClicked" />
+
+            <!-- 档位 -->
+            <Label Text="档位" FontSize="16" FontAttributes="Bold" />
+            <HorizontalStackLayout x:Name="LevelRow" Spacing="8" HorizontalOptions="Center">
+                <Button x:Name="LevelNaturalButton" Text="自然风" Clicked="OnLevelNaturalClicked" />
+                <Button x:Name="LevelOneButton" Text="一档" Clicked="OnLevelOneClicked" />
+                <Button x:Name="LevelTwoButton" Text="二档" Clicked="OnLevelTwoClicked" />
+            </HorizontalStackLayout>
+
+            <!-- 功能 -->
+            <Label Text="功能" FontSize="16" FontAttributes="Bold" />
+            <HorizontalStackLayout Spacing="8" HorizontalOptions="Center">
+                <Button x:Name="ShakeButton" Text="摆头：关" Clicked="OnShakeClicked" />
+                <Button x:Name="ScreenButton" Text="显示：亮屏" Clicked="OnScreenClicked" />
+            </HorizontalStackLayout>
+
+            <!-- 模式 -->
+            <Label Text="模式" FontSize="16" FontAttributes="Bold" />
+            <HorizontalStackLayout x:Name="ModeRow" Spacing="8" HorizontalOptions="Center">
+                <Button x:Name="ModeSmartButton" Text="智能" Clicked="OnModeSmartClicked" />
+                <Button x:Name="ModeEcoButton" Text="节能" Clicked="OnModeEcoClicked" />
+                <Button x:Name="ModeSleepButton" Text="睡眠" Clicked="OnModeSleepClicked" />
+            </HorizontalStackLayout>
+
+            <!-- 开关 -->
+            <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                <Label Text="童锁" VerticalOptions="Center" />
+                <Switch x:Name="ChildLockSwitch" Toggled="OnChildLockToggled" />
+                <Label Text="语音控制" VerticalOptions="Center" />
+                <Switch x:Name="VoiceSwitch" Toggled="OnVoiceToggled" />
+            </HorizontalStackLayout>
+
+            <!-- 定时 -->
+            <Label Text="定时关机" FontSize="16" FontAttributes="Bold" />
+            <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                <Picker x:Name="TimerPicker" Title="选择定时" WidthRequest="160" SelectedIndexChanged="OnTimerPickerChanged" />
+                <Button x:Name="TimerButton" Text="设置定时" Clicked="OnTimerClicked" />
+            </HorizontalStackLayout>
+
+            <!-- 测试模式 / 序号 -->
+            <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                <Label Text="测试模式" VerticalOptions="Center" />
+                <Switch x:Name="TestModeSwitch" Toggled="OnTestModeToggled" />
+                <Label Text="开：关机也能发命令" VerticalOptions="Center" FontSize="12" TextColor="Gray" />
+            </HorizontalStackLayout>
+            <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                <Label Text="固定序号 01" VerticalOptions="Center" />
+                <Switch x:Name="FixedSeqSwitch" Toggled="OnFixedSeqToggled" />
+                <Label Text="关：序号每次递增" VerticalOptions="Center" FontSize="12" TextColor="Gray" />
+            </HorizontalStackLayout>
+
+            <!-- 自定义命令测试（语音候选命令不用改代码就能试） -->
+            <Label Text="自定义命令测试" FontSize="16" FontAttributes="Bold" />
+            <HorizontalStackLayout Spacing="8" VerticalOptions="Center">
+                <Label Text="命令" VerticalOptions="Center" />
+                <Entry x:Name="CustomCmdEntry" Placeholder="0B" WidthRequest="70" MaxLength="4" />
+                <Label Text="数据" VerticalOptions="Center" />
+                <Entry x:Name="CustomDataEntry" Placeholder="01" WidthRequest="150" MaxLength="30" />
+                <Button x:Name="CustomCmdButton" Text="发送自定义命令" Clicked="OnCustomCmdClicked" />
+            </HorizontalStackLayout>
+            <Label Text="格式：AA &lt;长度&gt; &lt;序号&gt; &lt;命令&gt; &lt;数据...&gt; &lt;校验&gt; 55，序号自动递增；数据多个字节用空格分隔，最多 8 字节。发完看日志里的 TX 帧和随后设备回的状态帧。" FontSize="12" TextColor="Gray" />
+
+            <!-- 调试区 -->
+            <Label Text="调试" FontSize="16" FontAttributes="Bold" />
+            <Label Text="最近发送（TX）：" FontAttributes="Bold" FontSize="13" />
+            <Label x:Name="LastTxLabel" Text="—" FontSize="13" />
+            <Label Text="最近收到（RX）：" FontAttributes="Bold" FontSize="13" />
+            <Label x:Name="LastRxLabel" Text="—" FontSize="13" />
+            <Label Text="解析后状态：" FontAttributes="Bold" FontSize="13" />
+            <Label x:Name="ParsedLabel" Text="—" FontSize="13" />
+            <Label Text="日志：" FontAttributes="Bold" FontSize="13" />
+            <Button x:Name="ExportLogButton" Text="导出日志" FontSize="16" HeightRequest="48" Clicked="OnExportLogClicked" />
+            <CollectionView x:Name="LogView" HeightRequest="220">
+                <CollectionView.ItemTemplate>
+                    <DataTemplate>
+                        <Label Text="{Binding .}" FontSize="12" Padding="2" />
+                    </DataTemplate>
+                </CollectionView.ItemTemplate>
+            </CollectionView>
+
+        </VerticalStackLayout>
+    </ScrollView>
+
+</ContentPage>

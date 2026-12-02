@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+	<application android:allowBackup="true" android:icon="@mipmap/appicon" android:roundIcon="@mipmap/appicon_round" android:supportsRtl="true"></application>
+	<!-- BLE：Android 12+ 扫描/连接必须声明 BLUETOOTH_SCAN / BLUETOOTH_CONNECT（运行时也要申请，见 BleHeaterService.EnsurePermissionsAsync）；
+	     BLUETOOTH_SCAN 声明 neverForLocation：App 只用扫描按名称/地址匹配目标设备连接，
+	     不用蓝牙推断位置，所以 Android 12+ 上系统不再要求定位权限；
+	     ACCESS_FINE_LOCATION / ACCESS_COARSE_LOCATION 保留，只用于 API 30 及以下（低版本扫 BLE 必须有定位权限）；
+	     BLUETOOTH / BLUETOOTH_ADMIN 只用于 API 30 及以下。 -->
+	<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
+	<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+	<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+	<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+	<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+	<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+	<uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+	<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+	<uses-permission android:name="android.permission.INTERNET" />
+</manifest>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- 双目标：net10.0 供单测/通用引用；net10.0-android 供 MAUI App 的 Android 构建。
+	     原因（2026-12-02 实测）：用 -p:TargetFrameworks=net10.0-android 编 App 时，该全局属性会
+	     透传进 Core 库的还原，把 assets 写成只有 net10.0-android；若 Core 只有 net10.0，
+	     引用解析仍要按 net10.0 编它，就会报 NETSDK1005。双目标后引用解析命中
+	     net10.0-android，与 assets 一致，构建通过（Sunshine 的 SunCalc.Core 同样问题现已复现）。 -->
+	<TargetFrameworks>net10.0;net10.0-android</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Heater.Core/Heater.Core.csproj" />
+    <Project Path="src/HeaterApp/HeaterApp.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Heater.Core.Tests/Heater.Core.Tests.csproj" />
+  </Folder>
+</Solution>
