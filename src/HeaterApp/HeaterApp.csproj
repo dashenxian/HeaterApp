@@ -46,8 +46,9 @@
 			</PropertyGroup>
 
 	<ItemGroup>
-		<!-- App Icon -->
-		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#512BD4" />
+		<!-- App Icon：v1.7 原创取暖器图标（暖橙渐变底 + 白色取暖器剪影 + 热气，
+		     见 Resources/AppIcon/appicon.svg / appiconfg.svg；Color 是暖橙兜底色）。 -->
+		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#F26B1D" />
 
 		<!-- Splash Screen -->
 		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#512BD4" BaseSize="128,128" />

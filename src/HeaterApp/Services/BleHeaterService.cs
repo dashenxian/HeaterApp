@@ -74,6 +74,7 @@ public sealed class BleHeaterService
     private ICharacteristic? _writeChar;  // FFB1
     private ICharacteristic? _notifyChar; // FFB2
     private ICharacteristic? _indicateChar; // FFB5（只观察）
+    private ICharacteristic? _backupWriteChar; // FFB4：备用写通道（自定义命令测试区开关可改写到它）
 
     private readonly List<DiscoveredDevice> _discovered = new();
     private readonly object _lock = new();
@@ -85,6 +86,27 @@ public sealed class BleHeaterService
     private bool _userDisconnected; // 手动断开后暂停自动重连
     private int _reconnectAttempt;
     private byte _sequence; // 0 起始，第一次发送为 1
+
+    /// <summary>是否收到过状态帧（初始读取或 FFB2 通知解析成功即为 true；断开/重连时重置）。</summary>
+    private bool _statusReceived;
+
+    /// <summary>
+    /// 调试日志门控（2026-12-03 用户要求）：只有调试模式开着才记录滚动日志，
+    /// 否则日志会越攒越多。默认关，MainPage 从 Preferences 读调试模式开关后设置。
+    /// 关着时 WriteLog 直接跳过；crash.log 是另一条路（全局崩溃处理器，崩溃才写
+    /// 一次），不受这个门控影响，一直开着。
+    /// </summary>
+    public bool DebugLoggingEnabled { get; set; }
+
+    /// <summary>握手任务的取消源（每次连接新建，断开时取消：停掉 all 轮询和 ping 心跳）。</summary>
+    private CancellationTokenSource? _handshakeCts;
+
+    /// <summary>
+    /// 自定义命令测试区开关：写 FFB4（备用通道）。默认关 = 自定义命令写 FFB1（和现在一样）；
+    /// 打开后自定义命令改写到已发现的 FFB4 特征。只影响自定义命令，其他所有按钮
+    /// （电源/温度/档位/语音等）一律继续写 FFB1。
+    /// </summary>
+    public bool WriteCustomViaBackupChannel { get; set; }
 
     /// <summary>
     /// 权限申请防护（2026-12-02 定位弹窗修复）：每种权限每个 App 启动会话里
@@ -112,6 +134,9 @@ public sealed class BleHeaterService
     public string? LastRxHex { get; private set; }
     public HeaterStatus? LastStatus { get; private set; }
 
+    /// <summary>是否收到过设备状态帧（初始读取或 FFB2 通知解析成功即为 true；断开后重置）。</summary>
+    public bool HasReceivedStatus => _statusReceived;
+
     public event EventHandler<string>? Log;
     public event EventHandler<HeaterStatus?>? StatusReceived;
     public event EventHandler? ConnectionChanged;
@@ -124,6 +149,10 @@ public sealed class BleHeaterService
 
     private void WriteLog(string message)
     {
+        // 日志门控（2026-12-03 用户要求）：调试模式没开就不记滚动日志，避免
+        // 正常使用时日志越攒越多。crash.log 不走这里，不受影响。
+        if (!DebugLoggingEnabled)
+            return;
         Log?.Invoke(this, $"{DateTime.Now:HH:mm:ss} {message}");
     }
 
@@ -412,6 +441,7 @@ public sealed class BleHeaterService
             _device = device;
             ConnectedDeviceName = string.IsNullOrEmpty(device.Name) ? device.Id.ToString() : device.Name;
             IsConnected = true;
+            _statusReceived = false; // 新连接：上次的状态已过期，等这次的状态帧来了再置 true
             _reconnectAttempt = 0;
             ConnectionChanged?.Invoke(this, EventArgs.Empty);
             WriteLog($"已连接：{ConnectedDeviceName}，正在发现服务…");
@@ -470,25 +500,57 @@ public sealed class BleHeaterService
                 return;
             }
 
-            // FFB4 备用写通道：只记录，不用。
+            // FFB4 备用写通道：存起来，自定义命令测试区“写 FFB4”开关打开时写它；
+            // 其他按钮一律继续写 FFB1。
             var backup = characteristics.FirstOrDefault(c => HeaterProtocol.MatchesShortUuid(c.Id, HeaterProtocol.BackupWriteShortUuid));
-            WriteLog(backup is null ? "FFB4 备用写通道：未发现。" : "FFB4 备用写通道：已发现，初期不用。");
+            _backupWriteChar = backup;
+            WriteLog(backup is null ? "FFB4 备用写通道：未发现。" : "FFB4 备用写通道：已发现，自定义命令测试区开“写 FFB4”开关可改写到它。");
 
-            // FFB2：先 Read 一次拿当前状态，再订阅通知。
-            try
-            {
-                var (initial, _) = await _notifyChar.ReadAsync();
-                if (initial is { Length: > 0 })
-                    HandleStatusBytes(initial, "FFB2 初始读取");
-            }
-            catch (Exception ex)
-            {
-                WriteLog($"FFB2 初始读取失败（可忽略，等通知）：{ex.Message}");
-            }
-
+            // FFB2：先订阅通知，再读当前状态（2026-12-02 状态同步修复）。
+            // 之前是先读后订阅，但日志证实 ReadAsync 回来的就是空数据（既没有
+            // “FFB2 初始读取”那行，也没有读取失败那行），而且设备只在状态真正变化时
+            // 才发通知，所以连上后 App 一直不知道设备状态：电源按钮默认显示“关”，
+            // 用户连点 13 次电源发的全是“电源开”空操作，直到改温度才回第一条状态帧。
+            // 改成先订阅、再读 3 次（每次间隔 500ms），每次读取的结果都记到日志里，
+            // 下次日志能看出来读取到底回不回数据。
             _notifyChar.ValueUpdated += OnNotifyValueUpdated;
             await _notifyChar.StartUpdatesAsync();
             WriteLog("已订阅 FFB2 状态通知。");
+
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                try
+                {
+                    var (initial, _) = await _notifyChar.ReadAsync();
+                    if (initial is { Length: > 0 })
+                    {
+                        HandleStatusBytes(initial, $"FFB2 初始读取（第 {attempt}/3 次）");
+                        if (_statusReceived)
+                            break;
+                    }
+                    else
+                    {
+                        WriteLog($"FFB2 初始读取（第 {attempt}/3 次）：读到空数据。");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    WriteLog($"FFB2 初始读取（第 {attempt}/3 次）失败：{ex.GetType().Name}：{ex.Message}");
+                }
+
+                if (attempt < 3)
+                    await Task.Delay(TimeSpan.FromMilliseconds(500));
+            }
+
+            if (!_statusReceived)
+                WriteLog("FFB2 初始读取为空，暂未收到设备状态通知；电源显示“未知”。正在每 2 秒自动发查询状态（all，00 00），收到第一条状态帧就停。");
+
+            // 连上自动握手（2026-12-03，按小程序源码流程抄过来；放 FFB2 订阅 + 初始读取之后）：
+            // 设备只在状态真正变化时才发通知，FFB2 初始读取又回空，所以连上后 App 本来
+            // 不知道设备状态。2026-12-03 用户实测：发命令 0x00（"all"，数据 [0]）1 秒内
+            // 就换回一条完整 0x53 状态帧——这才是有效的状态查询（0x53 查询已证实无效）。
+            // 握手跑在后台任务里，不阻塞连接流程；断开时取消。
+            StartHandshake();
 
             // FFB5 指示通道：只观察上报，不发命令。
             try
@@ -527,6 +589,7 @@ public sealed class BleHeaterService
     /// <summary>断开。manual=true（用户点的断开）会暂停自动重连，直到下次手动连接或重开自动连接开关。</summary>
     public async Task DisconnectAsync(bool manual)
     {
+        StopHandshake(); // 停掉 all 轮询和 ping 心跳
         if (manual)
         {
             _userDisconnected = true;
@@ -553,6 +616,8 @@ public sealed class BleHeaterService
 
         _writeChar = null;
         _notifyChar = null;
+        _backupWriteChar = null;
+        _statusReceived = false;
 
         if (_device is not null)
         {
@@ -579,8 +644,10 @@ public sealed class BleHeaterService
 
     private void OnDeviceDisconnected(object? sender, DeviceEventArgs e)
     {
+        StopHandshake();
         WriteLog($"系统事件：设备已断开 {e.Device.Name}");
         IsConnected = false;
+        _statusReceived = false;
         ConnectedDeviceName = null;
         ConnectionChanged?.Invoke(this, EventArgs.Empty);
         if (AutoConnect && !_userDisconnected)
@@ -589,8 +656,10 @@ public sealed class BleHeaterService
 
     private void OnDeviceConnectionLost(object? sender, DeviceEventArgs e)
     {
+        StopHandshake();
         WriteLog($"系统事件：连接丢失 {e.Device.Name}，如在范围内将自动重连。");
         IsConnected = false;
+        _statusReceived = false;
         ConnectedDeviceName = null;
         ConnectionChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -606,6 +675,7 @@ public sealed class BleHeaterService
         if (HeaterProtocol.TryParseStatusFrame(data, out var status) && status is not null)
         {
             LastStatus = status;
+            _statusReceived = true;
             WriteLog($"{source}：{LastRxHex} → {status.ToDisplayString()}");
             StatusReceived?.Invoke(this, status);
         }
@@ -638,19 +708,31 @@ public sealed class BleHeaterService
         var frame = HeaterProtocol.BuildControlFrame(command, value, NextSequence());
         LastTxHex = HeaterProtocol.ToHexString(frame);
         WriteLog($"TX {description}：{LastTxHex}");
-        return await WriteFrameAsync(frame);
+        return await WriteFrameAsync(frame, _writeChar);
     }
 
     /// <summary>
     /// 发一条自定义命令（调试区“自定义命令测试”用，语音候选命令就靠它试，不用每次改代码重编）。
     /// 组帧格式与小程序 controlDevice 一致：AA &lt;2+数据长度&gt; &lt;序号&gt; &lt;命令&gt; &lt;数据...&gt; &lt;校验&gt; 55，
     /// 序号走现有的 NextSequence()。数据最多 8 字节，超了不发只记日志。
+    /// 写通道看 WriteCustomViaBackupChannel：默认关 = 写 FFB1；打开后写已发现的 FFB4
+    /// （FFB4 没发现时不发、只记日志）。日志里写明这次是写 FFB1 还是 FFB4。
     /// </summary>
     public async Task<bool> SendCustomCommandAsync(byte command, byte[] data, string description)
     {
-        if (!IsConnected || _writeChar is null)
+        if (!IsConnected)
         {
             WriteLog($"未连接，命令未发送：{description}");
+            return false;
+        }
+        // 写 FFB4 的开关只影响自定义命令；其他按钮走 SendCommandAsync，永远写 FFB1。
+        var viaBackup = WriteCustomViaBackupChannel;
+        var target = viaBackup ? _backupWriteChar : _writeChar;
+        if (target is null)
+        {
+            WriteLog(viaBackup
+                ? $"未发送：{description}——“写 FFB4”开关开了，但本次连接没发现 FFB4 特征（或已断开）。"
+                : $"未连接，命令未发送：{description}");
             return false;
         }
         if (data is null || data.Length == 0 || data.Length > 8)
@@ -661,18 +743,18 @@ public sealed class BleHeaterService
 
         var frame = HeaterProtocol.BuildCustomFrame(command, data, NextSequence());
         LastTxHex = HeaterProtocol.ToHexString(frame);
-        WriteLog($"TX {description}：{LastTxHex}");
-        return await WriteFrameAsync(frame);
+        WriteLog($"TX {description}（{(viaBackup ? "FFB4" : "FFB1")}）：{LastTxHex}");
+        return await WriteFrameAsync(frame, target);
     }
 
-    /// <summary>把一帧写到 FFB1：默认 Write Without Response，失败自动 fallback 到 Write（带响应）。</summary>
-    private async Task<bool> WriteFrameAsync(byte[] frame)
+    /// <summary>把一帧写到指定特征（FFB1 或 FFB4）：默认 Write Without Response，失败自动 fallback 到 Write（带响应）。</summary>
+    private async Task<bool> WriteFrameAsync(byte[] frame, ICharacteristic target)
     {
         // Plugin.BLE 3.x 的写类型不是 WriteAsync 的参数，而是 ICharacteristic.WriteType 属性。
         try
         {
-            _writeChar!.WriteType = CharacteristicWriteType.WithoutResponse;
-            await _writeChar.WriteAsync(frame);
+            target.WriteType = CharacteristicWriteType.WithoutResponse;
+            await target.WriteAsync(frame);
             WriteLog("写入成功（Write Without Response）。");
             return true;
         }
@@ -683,8 +765,8 @@ public sealed class BleHeaterService
 
         try
         {
-            _writeChar!.WriteType = CharacteristicWriteType.WithResponse;
-            await _writeChar.WriteAsync(frame);
+            target.WriteType = CharacteristicWriteType.WithResponse;
+            await target.WriteAsync(frame);
             WriteLog("写入成功（Write，带响应）。");
             return true;
         }
@@ -706,6 +788,108 @@ public sealed class BleHeaterService
     public Task<bool> SendIntelligentAsync(bool on) => SendCommandAsync(HeaterProtocol.CmdIntelligent, (byte)(on ? 1 : 0), $"智能{(on ? "开" : "关")}");
     public Task<bool> SendSleepAsync(bool on) => SendCommandAsync(HeaterProtocol.CmdSleep, (byte)(on ? 1 : 0), $"睡眠{(on ? "开" : "关")}");
     public Task<bool> SendScreenAsync(bool on) => SendCommandAsync(HeaterProtocol.CmdScreen, (byte)(on ? 1 : 0), $"屏幕{(on ? "亮" : "息")}");
+
+    // ---------------- 连上自动握手（小程序流程） ----------------
+
+    /// <summary>启动本次连接的握手任务（后台跑，不阻塞连接流程；断开时取消）。</summary>
+    private void StartHandshake()
+    {
+        try { _handshakeCts?.Cancel(); } catch { /* 忽略 */ }
+        _handshakeCts?.Dispose();
+        _handshakeCts = new CancellationTokenSource();
+        _ = HandshakeLoopAsync(_handshakeCts.Token);
+    }
+
+    /// <summary>停掉握手任务（断开 / 连接丢失时调用）。</summary>
+    private void StopHandshake()
+    {
+        try { _handshakeCts?.Cancel(); } catch { /* 忽略 */ }
+    }
+
+    /// <summary>
+    /// 握手流程（2026-12-03，按小程序源码抄过来）：
+    /// 1. 没收到状态帧时，每 2 秒发一次 "all"（命令 0x00、数据 [0]），直到收到第一条
+    ///    状态帧为止——这是唯一证实有效的状态查询，收到就说明状态已同步，电源按钮
+    ///    不会再发错命令。
+    /// 2. 收到第一条状态帧后发 "wakeUp"（0xFE、数据 [0]），1 秒后发
+    ///    "isCloseCustomVoice"（0xF8、数据 [0]）。真机上设备不回 0xFE 回复
+    ///    （2026-12-03 两次无回音），照发即可，不用等回音。
+    /// 3. 连接期间每 20 秒发一次 "ping"（0xFF、数据 [0]）心跳。
+    /// 握手帧一律写 FFB1（不走自定义命令的 FFB4 开关），序号走现有递增序号。
+    /// </summary>
+    private async Task HandshakeLoopAsync(CancellationToken token)
+    {
+        try
+        {
+            // 第 1 步：all 轮询，直到收到第一条状态帧（或断开/取消）。
+            while (IsConnected && !_statusReceived && !token.IsCancellationRequested)
+            {
+                await SendHandshakeCommandAsync(HeaterProtocol.CmdQueryAll, "查询状态（all）", token);
+                if (_statusReceived || token.IsCancellationRequested)
+                    break;
+                await Task.Delay(TimeSpan.FromSeconds(2), token);
+            }
+
+            if (!IsConnected || token.IsCancellationRequested)
+                return;
+            if (!_statusReceived)
+                return;
+
+            // 第 2 步：收到第一条状态帧 → wakeUp，1 秒后 isCloseCustomVoice。
+            WriteLog("已收到第一条状态帧，握手：发 wakeUp（FE 00）…");
+            await SendHandshakeCommandAsync(HeaterProtocol.CmdWakeUp, "唤醒（wakeUp）", token);
+            await Task.Delay(TimeSpan.FromSeconds(1), token);
+            if (!IsConnected || token.IsCancellationRequested)
+                return;
+            WriteLog("握手：发 isCloseCustomVoice（F8 00）…");
+            await SendHandshakeCommandAsync(HeaterProtocol.CmdIsCloseCustomVoice, "查询自定义语音关闭状态（isCloseCustomVoice）", token);
+
+            // 第 3 步：ping 心跳，每 20 秒一次，直到断开/取消。
+            while (IsConnected && !token.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(20), token);
+                if (!IsConnected || token.IsCancellationRequested)
+                    break;
+                await SendHandshakeCommandAsync(HeaterProtocol.CmdPing, "心跳（ping）", token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 断开时取消握手，正常情况，不记为错误。
+        }
+        catch (Exception ex)
+        {
+            WriteLog($"握手任务异常：{ex.GetType().Name}：{ex.Message}");
+        }
+    }
+
+    /// <summary>发一条握手帧（all / wakeUp / isCloseCustomVoice / ping）：命令 + 数据 [0]，写 FFB1。</summary>
+    private async Task<bool> SendHandshakeCommandAsync(byte command, string description, CancellationToken token)
+    {
+        if (!IsConnected || _writeChar is null || token.IsCancellationRequested)
+            return false;
+        var frame = HeaterProtocol.BuildCustomFrame(command, new byte[] { 0x00 }, NextSequence());
+        LastTxHex = HeaterProtocol.ToHexString(frame);
+        WriteLog($"TX {description}：{LastTxHex}");
+        return await WriteFrameAsync(frame, _writeChar);
+    }
+
+    /// <summary>
+    /// 手动“查询状态”（调试区按钮用）：点一下发一次 "all"（命令 0x00、数据 [0]），
+    /// 设备应回一条完整 0x53 状态帧。写 FFB1，不走自定义命令的 FFB4 开关。
+    /// </summary>
+    public async Task<bool> SendQueryAllAsync()
+    {
+        if (!IsConnected || _writeChar is null)
+        {
+            WriteLog("未连接，查询状态未发送。");
+            return false;
+        }
+        var frame = HeaterProtocol.BuildCustomFrame(HeaterProtocol.CmdQueryAll, new byte[] { 0x00 }, NextSequence());
+        LastTxHex = HeaterProtocol.ToHexString(frame);
+        WriteLog($"TX 查询状态（all）：{LastTxHex}");
+        return await WriteFrameAsync(frame, _writeChar);
+    }
 
     // ---------------- 匹配 / 权限 ----------------
 

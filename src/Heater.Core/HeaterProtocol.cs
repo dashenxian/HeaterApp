@@ -55,18 +55,34 @@ public static class HeaterProtocol
             && parsed == shortUuid;
     }
 
-    // ---- 控制命令（小程序 heaterKey2Dp） ----
+    // ---- 控制命令（小程序 heaterKey2Dp；语音以 2026-12-03 用户实测为准） ----
     public const byte CmdPower = 0x01;
     public const byte CmdShakeHead = 0x02;
     public const byte CmdLevel = 0x03;
     public const byte CmdTimingOff = 0x05;
     public const byte CmdTargetTemperature = 0x06;
     public const byte CmdSaveEnergy = 0x09; // ECO
-    public const byte CmdVoice = 0x0B;
+    // 语音（2026-12-03 用户实测：0F 01 开 / 0F 00 关；见 PROTOCOL.md）。
+    // 注意：heaterKey2Dp 里还有一个 voiceaAnnounce = 0x0B，2026-12-02 实机日志证实
+    // 设备根本不认 0B（0B 00/01/02、两字节 0B 01 00 全灭），不要再用 0B 发语音。
+    // 这台机器的语音是 voiceControl = 0x0F。
+    public const byte CmdVoice = 0x0F;
     public const byte CmdChildLock = 0x0D;
     public const byte CmdIntelligent = 0x16;
     public const byte CmdSleep = 0x17;
     public const byte CmdScreen = 0x1D;
+
+    // ---- 握手 / 查询命令（小程序源码 controlDevice 的特殊命令号） ----
+    // "all"：查询全部状态（数据 [0]），设备回一条 0x53 状态帧；2026-12-03 用户实测
+    // AA-03-01-00-00-04-55 在 1 秒内换回完整状态帧，是唯一有效的状态查询。
+    public const byte CmdQueryAll = 0x00;
+    // "wakeUp"：唤醒语音模块（数据 [0]）；真机上设备不回 0xFE 回复（两次无回音），
+    // 照发即可，不用等回音（抄小程序握手流程）。
+    public const byte CmdWakeUp = 0xFE;
+    // "isCloseCustomVoice"：查询自定义语音是否关闭（数据 [0]），小程序在 wakeUp 后 1 秒发。
+    public const byte CmdIsCloseCustomVoice = 0xF8;
+    // "ping"：心跳（数据 [0]），小程序每 20 秒发一次。
+    public const byte CmdPing = 0xFF;
 
     // 档位值（控制帧）：01 一档 / 02 二档 / 03 自然风（状态帧另有 00 自动）
     public const byte LevelOne = 0x01;
@@ -88,9 +104,10 @@ public static class HeaterProtocol
     /// <summary>
     /// 组控制帧：AA 03 &lt;序号&gt; &lt;命令&gt; &lt;值&gt; &lt;校验&gt; 55（7 字节）。
     /// 校验 = 长度 + 序号 + 命令 + 值，相加取低 8 位。
-    /// TODO(arrShift)：小程序源码里控制帧组装完还会执行 arrShift(frame, dataOffsetBit)，
-    /// 但 dataOffsetBit 的值未知；温度 23°C 不做任何移位已实测成功，所以默认不移位，
-    /// 不要凭空实现移位。如后续发现某条命令无效，再按源码核对该值。
+    /// arrShift 说明（2026-12-02 已解包小程序源码核对）：小程序源码里控制帧组装完
+    /// 还会执行 arrShift(frame, dataOffsetBit)，但这版小程序里 dataOffsetBit 恒等于 0
+    ///（randomKey 初始化为 0 且从未被赋值；bleProtocolVersion 默认 0），所以 arrShift
+    /// 就是原样返回，不做任何移位；空中实际发的帧就是这里组出来的原帧。不要实现移位。
     /// </summary>
     public static byte[] BuildControlFrame(byte command, byte value, byte sequence)
     {

@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- v1.7 原创 App 图标背景：暖橙 → 深橙红的垂直渐变（取暖器的暖色）。
+     前景见 appiconfg.svg（白色取暖器剪影 + 热气）。 -->
 <svg width="456" height="456" viewBox="0 0 456 456" version="1.1" xmlns="http://www.w3.org/2000/svg">
-    <rect x="0" y="0" width="456" height="456" fill="#512BD4" />
+    <defs>
+        <linearGradient id="heaterBg" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#FF8A2A" />
+            <stop offset="1" stop-color="#E83E0B" />
+        </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="456" height="456" fill="url(#heaterBg)" />
 </svg>

@@ -63,13 +63,50 @@ public sealed class HeaterProtocolTests
     }
 
     [Fact]
+    public void VoiceCommand_Is0F_Not0B()
+    {
+        // 2026-12-03 用户实测：语音是 voiceControl 0x0F（0F 01 开 / 0F 00 关）；
+        // heaterKey2Dp 里的 voiceaAnnounce 0x0B 已证实设备不认，绝不能再用 0B 发语音。
+        Assert.Equal(0x0F, HeaterProtocol.CmdVoice);
+    }
+
+    [Fact]
+    public void VoiceOnOffFrames_MatchVerifiedCommands()
+    {
+        // 语音开（序号 01）：AA 03 01 0F 01 14 55；校验 = 03+01+0F+01 = 0x14
+        Assert.Equal("AA-03-01-0F-01-14-55",
+            HeaterProtocol.ToHexString(HeaterProtocol.BuildControlFrame(HeaterProtocol.CmdVoice, 0x01, 0x01)));
+        // 语音关（序号 01）：AA 03 01 0F 00 13 55；校验 = 03+01+0F+00 = 0x13
+        Assert.Equal("AA-03-01-0F-00-13-55",
+            HeaterProtocol.ToHexString(HeaterProtocol.BuildControlFrame(HeaterProtocol.CmdVoice, 0x00, 0x01)));
+    }
+
+    [Fact]
+    public void HandshakeFrames_MatchMiniProgramFlow()
+    {
+        // "all" 查询状态（序号 01）：AA 03 01 00 00 04 55；校验 = 03+01+00+00 = 0x04。
+        // 2026-12-03 用户实测：这帧 1 秒内换回一条完整 0x53 状态帧。
+        Assert.Equal("AA-03-01-00-00-04-55",
+            HeaterProtocol.ToHexString(HeaterProtocol.BuildCustomFrame(HeaterProtocol.CmdQueryAll, new byte[] { 0x00 }, 0x01)));
+        // "wakeUp"（序号 01）：AA 03 01 FE 00 02 55；校验 = 03+01+FE+00 = 0x02（进位丢弃）。
+        Assert.Equal("AA-03-01-FE-00-02-55",
+            HeaterProtocol.ToHexString(HeaterProtocol.BuildCustomFrame(HeaterProtocol.CmdWakeUp, new byte[] { 0x00 }, 0x01)));
+        // "isCloseCustomVoice"（序号 01）：AA 03 01 F8 00 FC 55；校验 = 03+01+F8+00 = 0xFC。
+        Assert.Equal("AA-03-01-F8-00-FC-55",
+            HeaterProtocol.ToHexString(HeaterProtocol.BuildCustomFrame(HeaterProtocol.CmdIsCloseCustomVoice, new byte[] { 0x00 }, 0x01)));
+        // "ping" 心跳（序号 01）：AA 03 01 FF 00 03 55；校验 = 03+01+FF+00 = 0x03（进位丢弃）。
+        Assert.Equal("AA-03-01-FF-00-03-55",
+            HeaterProtocol.ToHexString(HeaterProtocol.BuildCustomFrame(HeaterProtocol.CmdPing, new byte[] { 0x00 }, 0x01)));
+    }
+
+    [Fact]
     public void CustomFrame_OneByteData_MatchesControlFrame()
     {
-        // 语音开（序号 01）：AA 03 01 0B 01 10 55；校验 = 03+01+0B+01 = 0x10
-        Assert.Equal("AA-03-01-0B-01-10-55",
+        // 语音开（序号 01）：AA 03 01 0F 01 14 55；校验 = 03+01+0F+01 = 0x14
+        Assert.Equal("AA-03-01-0F-01-14-55",
             HeaterProtocol.ToHexString(HeaterProtocol.BuildCustomFrame(HeaterProtocol.CmdVoice, new byte[] { 0x01 }, 0x01)));
-        // 语音关（序号 01）：AA 03 01 0B 00 0F 55；校验 = 03+01+0B+00 = 0x0F
-        Assert.Equal("AA-03-01-0B-00-0F-55",
+        // 语音关（序号 01）：AA 03 01 0F 00 13 55；校验 = 03+01+0F+00 = 0x13
+        Assert.Equal("AA-03-01-0F-00-13-55",
             HeaterProtocol.ToHexString(HeaterProtocol.BuildCustomFrame(HeaterProtocol.CmdVoice, new byte[] { 0x00 }, 0x01)));
         // 1 字节数据时与 BuildControlFrame 完全相同
         Assert.Equal(
@@ -80,9 +117,11 @@ public sealed class HeaterProtocolTests
     [Fact]
     public void CustomFrame_TwoByteData_LengthAndChecksumGrow()
     {
-        // 候选语音命令 0B + 数据 01 00（序号 01）：长度 04，校验 = 04+01+0B+01+00 = 0x11
+        // 两字节帧的组帧数学（只验算长度/校验，不代表该命令有效）：
+        // 旧语音命令 0B + 数据 01 00（序号 01）：长度 04，校验 = 04+01+0B+01+00 = 0x11。
+        // 0B 01 00 已证实设备不认（2026-12-02 日志：12 次无回音），这里只用它验算帧格式。
         Assert.Equal("AA-04-01-0B-01-00-11-55",
-            HeaterProtocol.ToHexString(HeaterProtocol.BuildCustomFrame(HeaterProtocol.CmdVoice, new byte[] { 0x01, 0x00 }, 0x01)));
+            HeaterProtocol.ToHexString(HeaterProtocol.BuildCustomFrame(0x0B, new byte[] { 0x01, 0x00 }, 0x01)));
     }
 
     [Fact]
