@@ -103,7 +103,13 @@ public partial class MainPage : ContentPage
         ShowPreviousCrashLog();
         UpdateConnectionUi();
         ApplyPowerState();
-        SetPowerButtonUnknown();
+        // （2026-12-03 后台返回修复）页面重建时服务里如果已有上次的状态，直接恢复显示，
+        // 而不是一律显示“未知”：服务是单例，页面重建后还活着，LastStatus 就是上次的状态。
+        // 从没收到过状态时才显示“未知”。
+        if (_ble.LastStatus is not null)
+            ApplyStatus(_ble.LastStatus);
+        else
+            SetPowerButtonUnknown();
     }
 
     /// <summary>上次启动如有崩溃，crash.log 存在就把内容显示在日志区顶部，方便用户复制发回。</summary>
@@ -125,7 +131,13 @@ public partial class MainPage : ContentPage
     {
         base.OnAppearing();
         if (_started)
+        {
+            // 回到前台（2026-12-03 后台返回修复）：之前 _started 已是 true 时直接 return，
+            // 切后台再回来没有任何逻辑重连/问状态，状态就一直空着。改成每次回到前台
+            // 都走一次前台恢复：连着就立即发 all 刷新，没连着就立刻重扫重连。
+            _ = _ble.OnAppForegroundedAsync();
             return;
+        }
         _started = true;
         // 权限申请必须在主线程、且在页面显示出来之后再弹，不要在后台自动连接循环里弹。
         // OnAppearing 本身就在主线程上；先申请，拿到结果再启动自动连接循环。

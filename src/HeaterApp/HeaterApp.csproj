@@ -50,12 +50,17 @@
 		     见 Resources/AppIcon/appicon.svg / appiconfg.svg；Color 是暖橙兜底色）。 -->
 		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#F26B1D" />
 
-		<!-- Splash Screen -->
-		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#512BD4" BaseSize="128,128" />
+		<!-- Splash Screen：v1.7 取暖器主题开屏（暖橙渐变底 + 白色取暖器剪影 + 热气，
+		     见 Resources/Splash/splash.svg，图案与 App 图标一致）；Color 是开屏底色，
+		     会烘进生成图的底色并作为 Android 12+ 的 windowSplashScreenBackground，
+		     必须与图标暖橙一致（#F26B1D），否则冷启动会闪回 .NET 默认紫/蓝色。 -->
+		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#F26B1D" BaseSize="128,128" />
 
 		<!-- Images -->
 		<MauiImage Include="Resources\Images\*" />
-		<MauiImage Update="Resources\Images\dotnet_bot.png" Resize="True" BaseSize="300,185" />
+		<!-- dotnet_bot.png 是模板自带图片，界面里没用过（2026-12-03 实测：包里 5 档密度共 565KB，
+		     Release 瘦身时排除；文件保留在仓库里，需要时去掉这行即可恢复）。 -->
+		<MauiImage Remove="Resources\Images\dotnet_bot.png" />
 		
 		<!-- Custom Fonts -->
 		<MauiFont Include="Resources\Fonts\*" />
@@ -73,10 +78,12 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<!-- UndefineProperties="TargetFrameworks"：用 -p:TargetFrameworks=net10.0-android 编 Android 时，
-		     不要把该全局属性透传给 Core 库，否则 Core 的还原会被写成 net10.0-android，
-		     再按 net10.0 编它就报 NETSDK1005（2026-12-02 实测）。 -->
-		<ProjectReference Include="..\Heater.Core\Heater.Core.csproj" UndefineProperties="TargetFrameworks" />
+		<!-- UndefineProperties="TargetFrameworks;RuntimeIdentifiers"：用 -p:TargetFrameworks=net10.0-android
+		     或 -p:RuntimeIdentifiers=android-arm64 编 Android 时，不要把这两个全局属性透传给 Core 库，
+		     否则 Core 的还原/输出路径会被写成带 RID 的子目录，再按 net10.0-android 编它就报
+		     MSB3030（2026-12-03 实测：只传 TargetFrameworks 时报 NETSDK1005，只传
+		     RuntimeIdentifiers 时报 MSB3030；两个都屏蔽后通过）。 -->
+		<ProjectReference Include="..\Heater.Core\Heater.Core.csproj" UndefineProperties="TargetFrameworks;RuntimeIdentifiers" />
 	</ItemGroup>
 
 </Project>

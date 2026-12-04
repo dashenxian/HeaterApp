@@ -397,8 +397,94 @@ dotnet test tests/Heater.Core.Tests/Heater.Core.Tests.csproj
 
 iOS 目标在 csproj 里是 `net10.0-ios`，需在 Mac 上编译，本机 Linux 不验证。
 
+## Release 瘦身构建（2026-12-03，v1.7 已定稿后）
+
+Debug 包 82MB 的原因（实测拆包）：双 ABI（arm64-v8a + x86_64，各 435 个 lib 条目）、
+不链接（`Mono.Android.dll` 单个就 39.66MB）、196 个 `.pdb.so` 调试符号（15.3MB）、
+程序集以未压缩 `.so` 形式每 ABI 存一份。Release 之后实测体积：
+
+| 档位 | 体积 | 说明 |
+|---|---|---|
+| Debug 双 ABI（v1.7 交付物） | 85,138,706 字节（82MB） | `HeaterApp-debug.apk`，已验证，保留不动 |
+| Release 双 ABI | 29,563,105 字节（约 29MB） | 链接器 + 去符号 + 程序集进压缩 store |
+| Release 仅 arm64-v8a（AOT 开） | 18,661,890 字节（约 18MB） | 砍掉 x86_64 那一半 |
+| Release 仅 arm64-v8a（AOT 关） | 15,379,778 字节（约 15MB） | 再关掉 AOT（省约 3.3MB） |
+| **Release 仅 arm64-v8a（AOT 关）+ 去 dotnet_bot** | **14,462,989 字节（约 14MB），md5 `7ed83d96d4d27e55df7aaae1708ec4e6`** | **推荐包：`HeaterApp-release-arm64.apk`** |
+
+推荐包的构建命令（Linux / Windows 通用，功能与 v1.7 完全一致，只改打包方式）：
+
+```bash
+dotnet restore src/Heater.Core/Heater.Core.csproj
+dotnet build src/HeaterApp/HeaterApp.csproj -c Release -f net10.0-android -p:TargetFrameworks=net10.0-android -p:EmbedAssembliesIntoApk=true -p:RuntimeIdentifiers=android-arm64 -p:AndroidLinkMode=SdkOnly -p:RunAOTCompilation=false
+# 产物：src/HeaterApp/bin/Release/net10.0-android/com.companyname.heaterapp-Signed.apk
+dotnet test tests/Heater.Core.Tests/Heater.Core.Tests.csproj
+```
+
+各开关说明：
+- `-c Release`：开链接器（默认 SdkOnly，只裁 SDK 程序集，App 自己的代码不动；
+  `Mono.Android.dll` 40MB → 链接后 2.2MB）、去 `.pdb.so` 调试符号、R8 收缩
+  dex（classes.dex 3.81MB → 3.26MB）、程序集进 LZ4 压缩的 assembly store。
+  `AndroidLinkMode=SdkOnly` 在命令里显式写死，避免默认值以后变了。
+  **不要用 Full 链接**：Plugin.BLE 用反射，Full 可能在真机上裁掉运行时要用的类型。
+- `-p:RuntimeIdentifiers=android-arm64`：只编 arm64（用户手机 iQOO 是 arm64，
+  x86_64 只对模拟器有意义）。不要用 `AndroidSupportedAbis`，已废弃（编出来
+  还是双 ABI，还报 3 个 XA0036 警告）。`RuntimeIdentifiers` 是全局属性，会透传
+  进 Core 库导致 MSB3030，所以 csproj 里 `ProjectReference` 的
+  `UndefineProperties` 已从 `TargetFrameworks` 扩成
+  `TargetFrameworks;RuntimeIdentifiers`（只屏蔽 Core 引用，App 本身不受影响）。
+- `-p:RunAOTCompilation=false`：Release 默认是开 AOT 的（SDK 默认，`RunAOTCompilation`
+  在 Release + MonoVM 下默认为 true），每 ABI 多约 3.1MB 的 `libaot-*.dll.so`。
+  关掉后改走 JIT 运行，功能完全一样，只是冷启动会慢一点；想要启动快就去掉这个
+  开关，用 18.7MB 那档（AOT 开、arm64）。
+- `dotnet_bot.png`：模板自带图片，界面里没用过，5 档密度共 565KB，已在 csproj 里
+  用 `<MauiImage Remove="Resources\Images\dotnet_bot.png" />` 排除（文件还留在仓库里，
+  需要时去掉这行就恢复）；实测这一档共小了约 0.9MB（含 resources.arsc 跟着变小）。
+- 没开的：AOT（上面是关）、Full 链接（不碰）、包体积再往下要动架构（比如拆 AAB）
+  就不值得了；`resources.arsc` 1.06MB 和 dex 5.3MB 是剩下的大头，都是框架必需的。
+
+验证（2026-12-03）：推荐包 0 警告 0 错误，单测 23/23；解包验过
+`lib/arm64-v8a/libassembly-store.so` 的包头里有 `HeaterApp.dll` /
+`Heater.Core.dll`，打包进去的链接后 `HeaterApp.dll` 里有“调试模式”“查询状态”
+等 v1.7 标记，`CmdVoice = 0x0F`（源码 + 单测断言的 0F 帧）；aapt2 确认包名
+`com.companyname.heaterapp`、targetSdk 36。**但真机没测过**：Release + 链接器
++ 无 AOT 的组合请在 iQOO 上装完实测一遍（连接、电源、温度、语音、调试模式）
+再日常用；有问题就装回 82MB 的 Debug 包，那个是已验证的。
+
+## 后台切回前台的状态恢复 + 30 秒定时刷新（2026-12-03）
+
+Bug：不关闭 App、只切到后台，再点桌面图标打开，所有状态都没了（电源、温度、
+档位等全变未知）。根因（代码里看到的实际机制）：
+1. `App.xaml.cs` 里没有任何 `OnResume`/`OnSleep`，`MainPage.OnAppearing` 又被
+   `_started` 一次性开关挡住——切后台再回来，没有任何逻辑重连或问状态。
+2. 断开处理（`BleHeaterService.OnDeviceDisconnected` / `OnDeviceConnectionLost` /
+   `DisconnectAsync`）把 `_statusReceived` 清成 false，`MainPage.UpdateConnectionUi`
+   就把电源按钮强制成“未知”。
+3. 自动重连循环是纯时间驱动的，退避最长 30 秒 + 扫描 8 秒，回来后最长要等约
+   38 秒才重连，没有任何前台触发能把它叫醒。
+4. 页面重建时构造里一律 `SetPowerButtonUnknown()`，哪怕服务单例里还留着
+   `LastStatus` 也不恢复显示。
+
+修法：
+- 回到前台（`App.OnResume` 和 `MainPage.OnAppearing` 都接）：连着就立即发一次
+  "all"（00 00）刷新状态；没连着就重置退避、打断退避等待、立刻重扫重连。
+  两个入口可能连着触发，2 秒内只发一次 all。
+- 断开时不再清 `_statusReceived`：界面继续显示上次的状态，只用连接状态
+  “未连接（自动扫描中…）”区分；下次连上时 `ConnectInnerAsync` 里重新置 false、
+  等新的状态帧。页面重建时服务里有 `LastStatus` 就直接恢复显示。
+- 连着且在前台时，每 30 秒发一次 "all" 定时刷新状态（`PeriodicRefreshInterval`，
+  30 秒是折中值：all 只是一条 7 字节写 + 一条 17 字节回包，耗电可忽略；再密没
+  必要，再稀则刷新慢）。定时器在断开或切后台时停掉，回到前台/重新连上时再启动；
+  没收到过状态时不发（握手里的 all 轮询已经在 2 秒一发地问了）。和已有的
+  每 20 秒 ping（FF）不冲突，两个都是小帧，各发各的。
+
 ## 待用户实测确认
 
+- 后台切回前台：v1.7 之后修的（见上面“后台切回前台的状态恢复”一节），待在 iQOO 上
+  确认：不关闭 App、切到后台、再点桌面图标回来，状态是不是几秒内回来了（电源、
+  温度、档位都不再是未知）；断开时是不是还显示上次的状态、只标“未连接”；连着
+  放前台 30 秒以上，看会不会定时刷新一次（调试日志里应有“定时刷新”那行）。
+  也试一下把 App 从后台划掉再打开的冷启动。如果还复现，开调试模式复现一次、
+  导出日志发回来再定位。
 - 定位权限：v1.4 已加 neverForLocation 并跳过定位申请，待在 iQOO 上确认打开 App 不再弹定位权限；日志里应有“不再请求定位权限”那行。
 - 状态同步：v1.7 已改成连上自动发 "all"（00 00）轮询 + 调试区手动“查询状态”
   按钮（v1.6 的“强制同步”已删掉），待在 iQOO 上确认：连上后几秒内电源按钮

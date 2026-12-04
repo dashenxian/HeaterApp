@@ -101,6 +101,24 @@ public sealed class BleHeaterService
     /// <summary>握手任务的取消源（每次连接新建，断开时取消：停掉 all 轮询和 ping 心跳）。</summary>
     private CancellationTokenSource? _handshakeCts;
 
+    /// <summary>App 是否在前台（2026-12-03 后台返回修复）：30 秒定时刷新只在前台跑；切后台停掉，回来再启动。</summary>
+    private bool _isForeground = true;
+
+    /// <summary>定时刷新任务的取消源（每次启动新建，断开/切后台时取消）。</summary>
+    private CancellationTokenSource? _refreshCts;
+
+    /// <summary>自动重连退避等待的取消源：回到前台时取消它，循环立刻重扫，而不是等满 30 秒退避。</summary>
+    private CancellationTokenSource? _backoffCts;
+
+    /// <summary>上次前台恢复时发 all 的时间：OnResume 和 OnAppearing 可能连着触发，2 秒内只发一次。</summary>
+    private DateTime _lastForegroundRefreshUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// 定时刷新间隔（2026-12-03）：连着且在前台且已收到过状态时，每 30 秒发一次 all（00 00）刷新状态。
+    /// 30 秒是折中值：all 只是一条 7 字节写 + 一条 17 字节回包，耗电可忽略；再密没必要，再稀则状态刷新慢。
+    /// </summary>
+    public static readonly TimeSpan PeriodicRefreshInterval = TimeSpan.FromSeconds(30);
+
     /// <summary>
     /// 自定义命令测试区开关：写 FFB4（备用通道）。默认关 = 自定义命令写 FFB1（和现在一样）；
     /// 打开后自定义命令改写到已发现的 FFB4 特征。只影响自定义命令，其他所有按钮
@@ -208,6 +226,33 @@ public sealed class BleHeaterService
         _ = AutoConnectLoopAsync();
     }
 
+    /// <summary>可被前台恢复打断的退避等待：回到前台时取消它，循环立刻重扫，而不是等满退避时间。</summary>
+    private async Task DelayBackoffAsync(TimeSpan delay)
+    {
+        var cts = new CancellationTokenSource();
+        _backoffCts = cts;
+        try
+        {
+            await Task.Delay(delay, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            WriteLog("前台恢复：退避等待被打断，立即重新扫描。");
+        }
+        finally
+        {
+            if (_backoffCts == cts)
+                _backoffCts = null;
+        }
+    }
+
+    /// <summary>打断正在进行的退避等待（回到前台时调用），让自动连接循环立刻重扫。</summary>
+    private void CancelBackoffDelay()
+    {
+        try { _backoffCts?.Cancel(); } catch { /* 已释放/已取消 */ }
+        _backoffCts = null;
+    }
+
     private async Task AutoConnectLoopAsync()
     {
         while (true)
@@ -228,7 +273,7 @@ public sealed class BleHeaterService
                         _reconnectAttempt++;
                         var delaySeconds = Math.Min(1 << Math.Min(_reconnectAttempt, 4), 30);
                         WriteLog($"未找到目标设备，{delaySeconds} 秒后重试（第 {_reconnectAttempt} 次）。");
-                        await Task.Delay(TimeSpan.FromSeconds(delaySeconds));
+                        await DelayBackoffAsync(TimeSpan.FromSeconds(delaySeconds));
                     }
                     else
                     {
@@ -551,6 +596,8 @@ public sealed class BleHeaterService
             // 就换回一条完整 0x53 状态帧——这才是有效的状态查询（0x53 查询已证实无效）。
             // 握手跑在后台任务里，不阻塞连接流程；断开时取消。
             StartHandshake();
+            // 30 秒定时刷新也从这次连接开始跑（收到第一条状态帧后才真正发 all；断开/切后台时停掉）。
+            StartPeriodicRefresh();
 
             // FFB5 指示通道：只观察上报，不发命令。
             try
@@ -590,6 +637,7 @@ public sealed class BleHeaterService
     public async Task DisconnectAsync(bool manual)
     {
         StopHandshake(); // 停掉 all 轮询和 ping 心跳
+        StopPeriodicRefresh(); // 停掉 30 秒定时刷新
         if (manual)
         {
             _userDisconnected = true;
@@ -617,7 +665,9 @@ public sealed class BleHeaterService
         _writeChar = null;
         _notifyChar = null;
         _backupWriteChar = null;
-        _statusReceived = false;
+        // 注意（2026-12-03 后台返回修复）：断开时不再把 _statusReceived 清掉——
+        // LastStatus 保留上次的状态，界面继续显示它，只用“未连接”标识区分；
+        // 下次连上时 ConnectInnerAsync 里会重新置 false、等新的状态帧。
 
         if (_device is not null)
         {
@@ -645,9 +695,10 @@ public sealed class BleHeaterService
     private void OnDeviceDisconnected(object? sender, DeviceEventArgs e)
     {
         StopHandshake();
+        StopPeriodicRefresh();
         WriteLog($"系统事件：设备已断开 {e.Device.Name}");
         IsConnected = false;
-        _statusReceived = false;
+        // _statusReceived 不清（2026-12-03 后台返回修复）：保留上次的状态显示，只标“未连接”。
         ConnectedDeviceName = null;
         ConnectionChanged?.Invoke(this, EventArgs.Empty);
         if (AutoConnect && !_userDisconnected)
@@ -657,9 +708,10 @@ public sealed class BleHeaterService
     private void OnDeviceConnectionLost(object? sender, DeviceEventArgs e)
     {
         StopHandshake();
+        StopPeriodicRefresh();
         WriteLog($"系统事件：连接丢失 {e.Device.Name}，如在范围内将自动重连。");
         IsConnected = false;
-        _statusReceived = false;
+        // _statusReceived 不清（2026-12-03 后台返回修复）：保留上次的状态显示，只标“未连接”。
         ConnectedDeviceName = null;
         ConnectionChanged?.Invoke(this, EventArgs.Empty);
     }
@@ -889,6 +941,103 @@ public sealed class BleHeaterService
         LastTxHex = HeaterProtocol.ToHexString(frame);
         WriteLog($"TX 查询状态（all）：{LastTxHex}");
         return await WriteFrameAsync(frame, _writeChar);
+    }
+
+    // ---------------- 前台恢复 / 定时刷新（2026-12-03 后台返回修复） ----------------
+
+    /// <summary>App 切到后台时调用（App.OnSleep）：停掉 30 秒定时刷新（断开/后台不发 all）；自动重连循环不停，回来还能继续。</summary>
+    public void OnAppBackgrounded()
+    {
+        _isForeground = false;
+        StopPeriodicRefresh();
+        WriteLog("App 切到后台：停止定时刷新状态（回到前台再启动）。");
+    }
+
+    /// <summary>
+    /// App 回到前台时调用（App.OnResume 和 MainPage.OnAppearing 都会调，方法内有节流）：
+    /// 连着 → 立即发一次 all 刷新状态，并启动 30 秒定时刷新；
+    /// 没连着 → 重置退避、打断退避等待、确保自动连接循环在跑，立刻重扫重连。
+    /// 内部自己 catch 异常，fire-and-forget 调用方安全。
+    /// </summary>
+    public async Task OnAppForegroundedAsync()
+    {
+        _isForeground = true;
+        try
+        {
+            if (IsConnected)
+            {
+                StartPeriodicRefresh();
+                var now = DateTime.UtcNow;
+                if (now - _lastForegroundRefreshUtc >= TimeSpan.FromSeconds(2))
+                {
+                    _lastForegroundRefreshUtc = now;
+                    WriteLog("回到前台：立即发一次 all 刷新状态。");
+                    await SendQueryAllAsync();
+                }
+                else
+                {
+                    WriteLog("回到前台：2 秒内已刷新过，跳过这次立即查询。");
+                }
+            }
+            else
+            {
+                WriteLog("回到前台：未连接，立即重新扫描连接。");
+                _reconnectAttempt = 0;
+                CancelBackoffDelay();
+                StartAutoConnectLoop();
+            }
+        }
+        catch (Exception ex)
+        {
+            WriteLog($"前台恢复处理异常：{ex.GetType().Name}：{ex.Message}");
+        }
+    }
+
+    /// <summary>启动 30 秒定时刷新（连上/回到前台时调用；已在跑时先停掉旧的再启动，保证只有一个循环）。</summary>
+    private void StartPeriodicRefresh()
+    {
+        StopPeriodicRefresh();
+        _refreshCts = new CancellationTokenSource();
+        _ = PeriodicRefreshLoopAsync(_refreshCts.Token);
+    }
+
+    /// <summary>停掉 30 秒定时刷新（断开/切后台时调用）。</summary>
+    private void StopPeriodicRefresh()
+    {
+        try { _refreshCts?.Cancel(); } catch { /* 忽略 */ }
+        _refreshCts = null;
+    }
+
+    /// <summary>
+    /// 定时刷新循环：连着且在前台且已收到过状态时，每 30 秒发一次 all（00 00）刷新状态。
+    /// 没收到过状态时跳过（握手里的 all 轮询已经在 2 秒一发地问了）；断开/切后台时循环停掉。
+    /// 和已有的每 20 秒 ping（FF）不冲突：两个都是小帧，各发各的。
+    /// </summary>
+    private async Task PeriodicRefreshLoopAsync(CancellationToken token)
+    {
+        try
+        {
+            while (IsConnected && !token.IsCancellationRequested)
+            {
+                await Task.Delay(PeriodicRefreshInterval, token);
+                if (!IsConnected || token.IsCancellationRequested)
+                    break;
+                if (!_isForeground)
+                    continue;
+                if (!_statusReceived)
+                    continue;
+                WriteLog("定时刷新：发 all（00 00）刷新状态。");
+                await SendQueryAllAsync();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 断开/切后台时取消，正常情况。
+        }
+        catch (Exception ex)
+        {
+            WriteLog($"定时刷新任务异常：{ex.GetType().Name}：{ex.Message}");
+        }
     }
 
     // ---------------- 匹配 / 权限 ----------------
